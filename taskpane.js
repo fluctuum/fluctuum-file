@@ -540,19 +540,76 @@
     return { webUrl, dup: !!dup };
   }
 
+  /* ---------- bulk: search all folders and file the ticked results ---------- */
+  // For emails Outlook will not hand over as a multi-selection (search results across folders, more than 100).
+  let bulk = null;   // null = closed; [] = open; [{id, subject, from, when, filed, checked}]
+  const BULK_MAX = 500;
+
+  async function bulkSearch() {
+    const q = $("bulkQuery").value.replace(/"/g, " ").trim();
+    if (!q) return;
+    $("bulkInfo").textContent = "Searching…";
+    $("bulkList").innerHTML = "";
+    try {
+      let out = [], next = `/me/messages?$search=${encodeURIComponent(`"${q}"`)}&$top=100` +
+        `&$select=id,subject,from,receivedDateTime,categories,isDraft`;
+      while (next && out.length < BULK_MAX) {
+        const j = await graph(next);
+        out = out.concat(j.value || []);
+        next = j["@odata.nextLink"] || null;
+      }
+      bulk = out.filter((m) => !m.isDraft).slice(0, BULK_MAX).map((m) => {
+        const filed = (m.categories || []).includes(CFG.filedCategory);
+        return {
+          id: m.id, subject: m.subject || "(no subject)", when: m.receivedDateTime,
+          from: (m.from && m.from.emailAddress && (m.from.emailAddress.name || m.from.emailAddress.address)) || "",
+          filed, checked: !filed
+        };
+      }).sort((a, b) => String(b.when).localeCompare(String(a.when)));
+      if (next) $("bulkInfo").dataset.more = "1"; else delete $("bulkInfo").dataset.more;
+      renderBulk();
+    } catch (e) {
+      $("bulkInfo").textContent = "Search failed: " + e.message;
+    }
+  }
+
+  function renderBulk() {
+    const n = bulk.filter((b) => b.checked).length;
+    const filed = bulk.filter((b) => b.filed).length;
+    $("bulkInfo").innerHTML = bulk.length
+      ? `${bulk.length}${$("bulkInfo").dataset.more ? "+" : ""} found` + (filed ? `, ${filed} already filed` : "") +
+        ` · <b>${n} ticked</b> · <button class="link-inline" data-all="1">all</button> <button class="link-inline" data-all="0">none</button>`
+      : "No emails found.";
+    $("bulkList").innerHTML = bulk.map((b, i) =>
+      `<li><label class="${b.filed ? "done" : ""}"><input type="checkbox" data-i="${i}"${b.checked ? " checked" : ""}>` +
+      `<span>${esc(b.subject)}<div class="meta">${esc(b.from)} · ${esc(String(b.when || "").slice(0, 10))}${b.filed ? " · filed" : ""}</div></span></label></li>`
+    ).join("");
+  }
+
+  function setBulk(open) {
+    bulk = open ? (bulk || []) : null;
+    show($("bulkBox"), open);
+    if (open) { $("bulkQuery").focus(); if (!bulk.length) $("bulkInfo").textContent = ""; }
+  }
+
   async function fileSelection(code) {
     const project = findProject(code);
     if (!project || busy) return;
-    if (!selection.length) { status("Select an email first.", true); return; }
     // Snapshot: clicking another email while filing changes `selection`
-    const items = selection.slice();
+    let items;
+    if (bulk && bulk.some((b) => b.checked)) {
+      items = bulk.filter((b) => b.checked).map((b) => ({ restId: b.id, subject: b.subject }));
+    } else {
+      if (!selection.length) { status(bulk ? "Tick at least one email." : "Select an email first.", true); return; }
+      items = selection.map((s) => ({ itemId: s.itemId, subject: s.subject }));
+    }
     busy = true;
     await ensureCategories();
     let ok = 0, failed = 0, lastUrl = null, dups = 0;
     for (let i = 0; i < items.length; i++) {
       status(`Filing ${i + 1} of ${items.length} in <b>${esc(labelOf(project.code, project.name))}</b>…`);
       try {
-        const restId = Office.context.mailbox.convertToRestId(items[i].itemId, Office.MailboxEnums.RestVersion.v2_0);
+        const restId = items[i].restId || Office.context.mailbox.convertToRestId(items[i].itemId, Office.MailboxEnums.RestVersion.v2_0);
         const r = await fileMessage(restId, project);
         ok++; lastUrl = r.webUrl || lastUrl; if (r.dup) dups++;
       } catch (e) {
@@ -567,6 +624,7 @@
         (dups ? ` (${dups} already there)` : "") +
         (folderUrl ? `<br><a href="${esc(folderUrl)}" target="_blank">Open ${esc(decodeURIComponent(folderUrl.split("/").pop()))}</a>` : ""));
       refreshContext(true).catch(console.error);
+      if (bulk && bulk.length) { bulk.forEach((b) => { if (b.checked) { b.filed = true; b.checked = false; } }); renderBulk(); }
     } else {
       status(`Filed ${ok}, failed ${failed}. Check the error above and try again.`, true);
     }
@@ -741,6 +799,7 @@
     if (!keepStatus) status("");
     if (item && typeof item.subject === "object" && item.subject && typeof item.subject.getAsync === "function") {
       mode = "compose";
+      show($("bulkOpen"), false); if (bulk) setBulk(false);
       $("modeLabel").textContent = "New email";
       show($("composeExtra"), true);
       const subject = await officeAsync((cb) => item.subject.getAsync(cb)).catch(() => "");
@@ -756,6 +815,7 @@
     }
 
     mode = "read";
+    show($("bulkOpen"), true);
     $("modeLabel").textContent = "Email";
     show($("composeExtra"), false);
 
@@ -801,6 +861,18 @@
 
   Office.onReady(async () => {
     $("search").addEventListener("input", renderList);
+    $("bulkOpen").addEventListener("click", () => setBulk(!bulk));
+    $("bulkClose").addEventListener("click", () => setBulk(false));
+    $("bulkGo").addEventListener("click", () => bulkSearch());
+    $("bulkQuery").addEventListener("keydown", (ev) => { if (ev.key === "Enter") bulkSearch(); });
+    $("bulkList").addEventListener("change", (ev) => {
+      const i = ev.target.dataset && ev.target.dataset.i;
+      if (i !== undefined) { bulk[Number(i)].checked = ev.target.checked; renderBulk(); }
+    });
+    $("bulkInfo").addEventListener("click", (ev) => {
+      const a = ev.target.dataset && ev.target.dataset.all;
+      if (a !== undefined) { bulk.forEach((b) => { b.checked = a === "1"; }); renderBulk(); }
+    });
     document.querySelectorAll(".tab").forEach((c) => c.addEventListener("click", () => setTab(c.dataset.kind)));
     $("otherHits").addEventListener("click", () => setTab($("otherHits").dataset.kind));
     $("projectList").addEventListener("click", (ev) => {
