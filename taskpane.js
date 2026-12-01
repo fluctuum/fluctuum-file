@@ -396,6 +396,22 @@
     } catch (e) { console.warn("Categories", e); }
   }
 
+  // Outlook category with the project, so filed emails can be found by project in Outlook too:
+  // "250101 Name", "P260043 Name", "Internal: Leads & Prospects". Created in the master list with a color per kind.
+  const TAG_COLOR = { project: "preset10", proposal: "preset9", internal: "preset12" };
+  const tagsReady = {};
+  function projectTag(project) {
+    const t = project.kind === "internal" ? `Internal: ${project.name}` : `${project.code} ${project.name || ""}`;
+    return t.replace(/[,;]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).trim();
+  }
+  async function ensureTag(tag, kind) {
+    if (tagsReady[tag]) return;
+    try {
+      await graph("/me/outlook/masterCategories", { method: "POST", json: { displayName: tag, color: TAG_COLOR[kind] || "preset12" } });
+    } catch (e) { if (e.status !== 409) console.warn("Tag", tag, e); }
+    tagsReady[tag] = true;
+  }
+
   async function uploadEml(path, blob) {
     if (blob.size <= SIMPLE_UPLOAD_MAX) {
       return graph(`/drives/${CFG.driveId}/root:/${encPath(path)}:/content?@microsoft.graph.conflictBehavior=rename`,
@@ -513,6 +529,9 @@
     // Tag it in Outlook
     const cats = (msg.categories || []).filter((c) => c !== CFG.todoCategory);
     if (!cats.includes(CFG.filedCategory)) cats.push(CFG.filedCategory);
+    const kind = project.kind || kindOf(project.code);
+    const tag = projectTag(Object.assign({}, project, { kind }));
+    if (tag && !cats.includes(tag)) { await ensureTag(tag, kind); cats.push(tag); }
     try {
       await graph(`/me/messages/${encodeURIComponent(restId)}`, { method: "PATCH", json: { categories: cats } });
     } catch (e) { console.warn("Category", e); }
