@@ -544,24 +544,26 @@
     const project = findProject(code);
     if (!project || busy) return;
     if (!selection.length) { status("Select an email first.", true); return; }
+    // Snapshot: clicking another email while filing changes `selection`
+    const items = selection.slice();
     busy = true;
     await ensureCategories();
     let ok = 0, failed = 0, lastUrl = null, dups = 0;
-    for (let i = 0; i < selection.length; i++) {
-      status(`Filing ${i + 1} of ${selection.length} in <b>${esc(project.code)}</b>…`);
+    for (let i = 0; i < items.length; i++) {
+      status(`Filing ${i + 1} of ${items.length} in <b>${esc(labelOf(project.code, project.name))}</b>…`);
       try {
-        const restId = Office.context.mailbox.convertToRestId(selection[i].itemId, Office.MailboxEnums.RestVersion.v2_0);
+        const restId = Office.context.mailbox.convertToRestId(items[i].itemId, Office.MailboxEnums.RestVersion.v2_0);
         const r = await fileMessage(restId, project);
         ok++; lastUrl = r.webUrl || lastUrl; if (r.dup) dups++;
       } catch (e) {
         console.error(e); failed++;
-        status(`Error on "${esc(selection[i].subject || "")}": ${esc(e.message)}`, true);
+        status(`Error on "${esc(items[i].subject || "")}": ${esc(e.message)}`, true);
       }
     }
     busy = false;
     if (!failed) {
       const folderUrl = lastUrl ? lastUrl.replace(/\/[^\/]+$/, "") : null;
-      status(`Filed ${ok} email${ok === 1 ? "" : "s"} in ${kindBadge(project.kind)}<b>${esc(project.code)} ${esc(project.name)}</b>` +
+      status(`Filed ${ok} email${ok === 1 ? "" : "s"} in ${kindBadge(project.kind)}<b>${esc(labelOf(project.code, project.name))}</b>` +
         (dups ? ` (${dups} already there)` : "") +
         (folderUrl ? `<br><a href="${esc(folderUrl)}" target="_blank">Open ${esc(decodeURIComponent(folderUrl.split("/").pop()))}</a>` : ""));
       refreshContext(true).catch(console.error);
